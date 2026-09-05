@@ -1,163 +1,136 @@
 # Tazkarti Watcher
 
-A Vercel serverless function that scrapes [tazkarti.com](https://www.tazkarti.com/#/matches) for football match tickets and sends a Gmail notification when a match for your configured team appears.
+Tazkarti Watcher monitors the Tazkarti matches page for a chosen football team. When it finds a match that has not been recorded before, it stores the match in PostgreSQL and asks a separate mail service to send a ticket alert.
 
-Triggered every 30 minutes by [cron-job.org](https://cron-job.org).
+Each alert contains the teams, date, time, venue (when Tazkarti provides it), competition, availability status, and a link to Tazkarti.
 
----
+## How it works
 
-## Setup
+1. A scheduler calls `GET /api/check` with the `x-cron-secret` header.
+2. The app uses Playwright/Chromium to load Tazkarti's matches page and reveal additional matches.
+3. It filters match cards by `TEAM_NAME` (case-insensitive partial match against either team).
+4. It checks PostgreSQL for a previously seen match.
+5. For each new match, it stores the record and sends its details to the configured mail API.
 
-### 1. Clone & install
+The service also exposes `GET /health`, which returns `{ "ok": true }`.
 
-```bash
-git clone <your-repo-url>
-cd tazkarti-watcher
-npm install
-```
+## Requirements
 
-### 2. Configure environment variables
+- Node.js 20 or later for local development
+- PostgreSQL database
+- A mail API accepting the request described in [Mail API contract](#mail-api-contract)
+- Chromium for local Playwright runs (the Docker image installs it automatically)
 
-Copy the example file:
+## Configuration
+
+Copy the example configuration and fill in the values:
 
 ```bash
 cp .env.example .env.local
 ```
 
-Edit `.env.local` with your values (see **Environment Variables** below).
+| Variable | Required | Description |
+| --- | --- | --- |
+| `TEAM_NAME` | Yes | Team to watch, e.g. `ISMAILY SC`. A partial, case-insensitive match is used. |
+| `TAZKARTI_URL` | No | Matches URL. Defaults to `https://www.tazkarti.com/#/matches`. |
+| `NOTIFY_TO` | Yes | Comma-separated recipient email addresses. |
+| `MAIL_API_URL` | Yes | Base URL of the mail service, without a trailing route. |
+| `MAIL_SECRET` | Yes | Shared secret sent to the mail service in `x-mail-secret`. |
+| `CRON_SECRET` | Yes | Secret required from the scheduler in `x-cron-secret`. |
+| `DATABASE_URL` | Yes | PostgreSQL connection URL used by Prisma at runtime. |
+| `DIRECT_URL` | Yes | Direct PostgreSQL connection URL used by Prisma migrations. |
+| `PORT` | No | HTTP port; defaults to `3000`. |
 
----
+Keep `.env.local` private. In particular, do not commit database credentials or either secret.
 
-## Environment Variables
+## Local setup
 
-| Variable | Description |
-|---|---|
-| `TEAM_NAME` | Team to watch — partial, case-insensitive (e.g. `Al Ahly`) |
-| `TAZKARTI_URL` | Matches page URL (default: `https://www.tazkarti.com/#/matches`) |
-| `GMAIL_USER` | Your Gmail address |
-| `GMAIL_APP_PASSWORD` | Gmail App Password (see below) |
-| `NOTIFY_TO` | Email address to send notifications to |
-| `CRON_SECRET` | A long random string to secure the endpoint |
-
-Vercel KV variables (`KV_URL`, `KV_REST_API_URL`, `KV_REST_API_TOKEN`) are **auto-injected** when you link a KV database — do not set them manually.
-
-### Gmail App Password
-
-1. Go to [Google Account](https://myaccount.google.com) → **Security**
-2. Enable **2-Step Verification** if not already on
-3. Search for **App Passwords** (under "How you sign in to Google")
-4. Create a new app password — select **Mail** / **Other** (name it "Tazkarti Watcher")
-5. Copy the 16-character password into `GMAIL_APP_PASSWORD`
-
----
-
-## Database Setup (Prisma + PostgreSQL)
-
-You can use any PostgreSQL provider (Supabase, Railway, Neon, Render, etc.).
-
-1. Create a PostgreSQL database on your provider of choice
-2. Copy the connection string into `DATABASE_URL` in `.env.local`
-3. Run the migration to create the `seen_matches` table:
-   ```bash
-   npx prisma migrate deploy
-   ```
-   Or for local development, to create and apply a migration:
-   ```bash
-   npx prisma migrate dev --name init
-   ```
-4. Generate the Prisma client (required after any schema change):
-   ```bash
-   npx prisma generate
-   ```
-
-Set `DATABASE_URL` in the **Vercel dashboard** (Project → Settings → Environment Variables) for production.
-
-> **Tip**: Run `npm run db:studio` to open Prisma Studio and browse the `seen_matches` table visually.
-
----
-
-## Deploy to Vercel
-
-### Option A — GitHub auto-deploy (recommended)
-
-1. Push this repo to GitHub
-2. Go to [Vercel](https://vercel.com) → **Add New Project** → import your repo
-3. Vercel detects the `api/` folder automatically
-4. Set environment variables in **Project → Settings → Environment Variables**
-
-### Option B — CLI deploy
+Install dependencies, install Chromium, generate Prisma's client, and apply migrations:
 
 ```bash
-npm install -g vercel
-vercel deploy
+npm ci
+npx playwright install chromium
+npx prisma generate
+npx prisma migrate deploy
 ```
 
-After first deploy, set env vars in the Vercel dashboard or via:
+Start the service with the local environment file:
 
 ```bash
-vercel env add TEAM_NAME
-vercel env add GMAIL_USER
-# ... etc
+npm run dev
 ```
 
----
-
-## Securing the Endpoint with CRON_SECRET
-
-Add `CRON_SECRET` to your Vercel environment variables. The handler rejects any request missing this header with a `401`.
-
-When configuring cron-job.org, add the header:
-```
-x-cron-secret: <your-secret-value>
-```
-
----
-
-## cron-job.org Setup
-
-1. Create a free account at [cron-job.org](https://cron-job.org)
-2. Click **Create cronjob**:
-   - **URL**: `https://your-project.vercel.app/api/check`
-   - **Schedule**: Every 30 minutes
-   - **Request method**: GET
-   - **Headers**: Add `x-cron-secret` → your secret value
-3. Save and enable
-
-Execution history and response codes are visible in the cron-job.org dashboard.
-
----
-
-## Local Development
+Check its health:
 
 ```bash
-npm install -g vercel
-vercel dev
+curl http://localhost:3000/health
 ```
 
-This emulates the Vercel serverless environment locally, including env vars from `.env.local`.
+Run a manual ticket check:
 
-Call the endpoint:
 ```bash
-curl -H "x-cron-secret: your-secret" http://localhost:3000/api/check
+curl -H "x-cron-secret: your-cron-secret" http://localhost:3000/api/check
 ```
 
-> **Note**: `@sparticuz/chromium` downloads a Chromium binary on first run. On macOS/Linux local dev you can also use the full `playwright` package to speed up local iteration — just swap it back before deploying.
+## Docker
 
----
+The included `Dockerfile` installs the system dependencies and Chromium required by Playwright, installs Node dependencies, and generates the Prisma client.
 
-## Changing the Watched Team
+```bash
+docker build -t tazkarti-watcher .
+docker run --rm -p 3000:3000 --env-file .env.local tazkarti-watcher
+```
 
-Update `TEAM_NAME` in your Vercel environment variables (Project → Settings → Environment Variables) and redeploy (or it takes effect on the next invocation if you use `vercel env pull`).
+The database must be reachable from the container. Apply `npx prisma migrate deploy` against the production database as a deployment step before running a newly migrated version.
 
-The value is a **case-insensitive partial match** against both home and away team names on each match card.
+## Scheduling
 
----
+Use any scheduler that can make an HTTP `GET` request, such as cron-job.org, Railway cron, or a cloud scheduler. Configure it to call:
 
-## How It Works
+```text
+https://your-service.example/api/check
+```
 
-1. cron-job.org calls `GET /api/check` every 30 minutes with the secret header
-2. The handler launches headless Chromium via `@sparticuz/chromium` + `playwright-core`
-3. Navigates to tazkarti.com, clicks "View More" until all matches are loaded
-4. Scrapes all match cards and filters by `TEAM_NAME`
-5. For each match, checks Vercel KV — if not seen before, saves it and sends a Gmail notification
-6. Returns a JSON summary of what was found and notified
+Add this request header:
+
+```text
+x-cron-secret: <CRON_SECRET>
+```
+
+Run it at the interval you prefer (for example, every 30 minutes). The header must match the configured `CRON_SECRET`; otherwise the endpoint returns `401 Unauthorized`.
+
+## Mail API contract
+
+For every new match, the watcher makes this request:
+
+```text
+POST <MAIL_API_URL>/api/send
+Content-Type: application/json
+x-mail-secret: <MAIL_SECRET>
+```
+
+The JSON request body has this shape:
+
+```json
+{
+  "to": ["you@example.com"],
+  "subject": "Ticket Alert: Home Team vs Away Team",
+  "html": "<h2>Match Available on Tazkarti!</h2>..."
+}
+```
+
+The mail service must return a successful 2xx response. Mail-provider credentials belong in that separate service, not in this watcher.
+
+## Data model
+
+The `seen_matches` table records the match identifier, teams, date/time, competition, ticket URL, source status, and the time it was first observed. It prevents repeat alerts for matches that have already been saved.
+
+## Useful commands
+
+```bash
+npm run dev          # Start locally with .env.local
+npm start            # Start with the current process environment
+npm run build        # Generate Prisma client
+npm run db:migrate   # Apply pending Prisma migrations
+npm run db:studio    # Open Prisma Studio
+```
