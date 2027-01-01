@@ -2,6 +2,7 @@ import express from 'express'
 import { scrapeMatches } from './lib/watcher.js'
 import { sendNotification } from './lib/notifier.js'
 import { isMatchSeen, saveMatch } from './lib/db.js'
+import { logMemory } from './lib/memory.js'
 
 const app = express()
 const PORT = process.env.PORT || 3000
@@ -61,6 +62,7 @@ app.get('/api/check', async (req, res) => {
     res.status(500).json({ ok: false, error: err.message })
   } finally {
     runningSince = null
+    logMemory()
   }
 })
 
