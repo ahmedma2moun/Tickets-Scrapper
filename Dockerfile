@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y \
     libatspi2.0-0 \
     ca-certificates \
     fonts-liberation \
+    tini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -43,4 +44,6 @@ COPY . .
 
 EXPOSE 3000
 
+# tini runs as PID 1 and reaps the processes Chromium leaves behind; Node does not.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "server.js"]
